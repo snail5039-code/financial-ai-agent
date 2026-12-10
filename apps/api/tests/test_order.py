@@ -525,6 +525,15 @@ def test_unfilled_auto_sells_from_earlier_days(client, custom_user, ai, migrated
     assert client.get("/api/orders/unfilled-sells", headers=headers).json() == []  # 최근 3일만
 
 
+def test_snap_tick_fixes_off_tick_price() -> None:
+    """2026-12-10 HD현대 매수 지정가 159,450원이 호가단위 오류로 실패. 살 때 올림, 팔 때 내림, 맞는 가격은 그대로"""
+    from app.agents.order import snap_tick
+    assert snap_tick(159_450, "buy") == 159_500 and snap_tick(159_450, "sell") == 159_400
+    assert [snap_tick(p, "buy") for p in (113_300, 42_450, 199_950, 200_250, 1_999, 5_003)] == \
+        [113_300, 42_450, 200_000, 200_500, 1_999, 5_010]
+    assert snap_tick(554_300, "sell") == 554_000
+
+
 def test_auto_sell_price_is_one_tick_below() -> None:
     """2026-10-21 HLB: 현재가 42,450원 매도가 그 아래에 머물러 체결되지 않았다. 자동 매도는 한 호가 낮게"""
     from app.agents.order import tick_below

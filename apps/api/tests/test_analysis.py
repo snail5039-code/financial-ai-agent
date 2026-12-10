@@ -576,6 +576,17 @@ def test_amount_check_reads_table_numbers_without_won() -> None:
     assert analysis.amount_check("claim:0", wrong, known)["result"] == "fail"  # 단위 오류는 계속 잡는다
 
 
+def test_amount_check_uses_table_unit_header() -> None:
+    """2026-12-10 LIG디펜스: 원문 "(단위 : 억원) 245,582"를 "24조 5,582억원"이라고 맞게 썼는데 1억 배 다르다고 반려됐다"""
+    known = {"dart:1#1": {"content": "[표] (단위 : 억원) [표 끝] [표] 구 분 | 수주잔액 ; 제25기(2026년 3분기) | 245,582 [표 끝]"}}
+    claim = {"text": "수주잔액이 245,582억원(24조 5,582억 원)에 달한다", "type": "fact", "source_ids": ["dart:1#1"]}
+    assert analysis.amount_check("claim:0", claim, known) is None
+    wrong = {**claim, "text": "수주잔액이 2,455조원에 달한다"}  # 100배 큰 값(24조 → 2,455조)
+    assert analysis.amount_check("claim:0", wrong, known)["result"] == "fail"
+    off = {**claim, "text": "수주잔액이 2,455억 8,200만원에 달한다"}  # 억원 표를 백만원으로 읽은 100배 착오
+    assert analysis.amount_check("claim:0", off, known)["result"] == "fail"
+
+
 def test_market_source_uses_dates_when_daily_index_lags() -> None:
     # KIS 모의는 10/14에 일별 지수를 10/12까지만 준다. 첫 값을 어제 종가로 보면 안 된다
     lagging = {**KOSPI_1012, "value": 6008.81, "change_pct": -0.44, "as_of": "2026-10-14T15:40:00+09:00"}

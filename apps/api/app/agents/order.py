@@ -161,12 +161,26 @@ def reserve_node(state: InvestState, runtime: Runtime[Context]) -> dict:
                       "앱이 켜져 있어야 하고, 장중(평일 09:05~15:20)에만 확인해요. 더보기 > 예약 주문에서 취소할 수 있어요."}
 
 
+TICKS = ((2_000, 1), (5_000, 5), (20_000, 10), (50_000, 50), (200_000, 100), (500_000, 500), (float("inf"), 1_000))
+
+
+def tick_of(price: int) -> int:
+    """그 가격대의 호가 단위 (한국거래소, 코스피·코스닥 같음)"""
+    return next(t for limit, t in TICKS if price < limit)
+
+
 def tick_below(price: int) -> int:
-    """한 호가 아래 가격 (한국거래소 호가 단위, 코스피·코스닥 같음)"""
+    """한 호가 아래 가격"""
     below = price - 1
-    tick = next(t for limit, t in ((2_000, 1), (5_000, 5), (20_000, 10), (50_000, 50), (200_000, 100), (500_000, 500),
-                                    (float("inf"), 1_000)) if below < limit)
+    tick = tick_of(below)
     return max(tick, below // tick * tick)
+
+
+def snap_tick(price: int, side: str | None) -> int:
+    """호가 단위에 안 맞는 가격을 맞춘다. 살 때는 올림(체결되게), 팔 때는 내림.
+    2026-12-10 HD현대 매수 지정가 159,450원이 "호가단위 오류"로 거부됐다 (100원 단위여야 함)"""
+    tick = tick_of(price)
+    return -(-price // tick) * tick if side == "buy" else price // tick * tick
 
 
 def set_price_node(state: InvestState, runtime: Runtime[Context]) -> dict:
@@ -176,7 +190,8 @@ def set_price_node(state: InvestState, runtime: Runtime[Context]) -> dict:
         return {}
     if state.get("prices"):
         price = state["prices"][0]["price"]
-        return {"limit_price": tick_below(price) if state.get("auto_origin") and state.get("side") == "sell" else price}
+        return {"limit_price": tick_below(price) if state.get("auto_origin") and state.get("side") == "sell"
+                else snap_tick(price, state.get("side"))}
     with connect(runtime.context.database_url, row_factory=dict_row) as conn:
         last = latest_close(conn, state["stock_code"])
     if last is None:
@@ -473,7 +488,7 @@ def execute_node(state: InvestState, runtime: Runtime[Context]) -> dict:
         if result["status"] == "price_changed":
             audit(conn, state["user_id"], "price_changed",
                   {"approval_id": state["approval_id"], "approved": state["limit_price"], "current": result["current_price"]})
-            return {"limit_price": result["current_price"]}  # 새 가격으로 다시 검사·승인 (FR-26)
+            return {"limit_price": snap_tick(result["current_price"], state["side"])}  # 새 가격으로 다시 검사·승인 (FR-26)
         conn.execute(  # 같은 idempotency_key 결과가 또 오면 무시한다 (중복 주문 기록 방지)
             "INSERT INTO orders (approval_id, idempotency_key, broker, mode, side, qty, price, broker_order_no, status,"
             " filled_qty, filled_price, message, kind, original_order_id)"

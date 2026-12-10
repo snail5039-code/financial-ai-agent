@@ -577,6 +577,8 @@ def with_titles(text: str, sources: dict) -> str:
 AMOUNT = re.compile(r"(?:(\d[\d,]*(?:\.\d+)?)\s*조\s*)?(?:(\d[\d,]*(?:\.\d+)?)\s*억\s*)?(?:(\d[\d,]*)\s*만\s*)?(?:(\d[\d,]*)\s*)?(원)?")
 AMOUNT_UNITS = (1e12, 1e8, 1e4, 1)
 COMMA_NUMBER = re.compile(r"\d{1,3}(?:,\d{3})+")
+UNIT_HEADER = re.compile(r"단위\s*:\s*(조\s*원|억\s*원|천만\s*원|백만\s*원|만\s*원|천\s*원)")
+UNIT_SCALE = {"조원": 1e12, "억원": 1e8, "천만원": 1e7, "백만원": 1e6, "만원": 1e4, "천원": 1e3}
 # "78조 9,548조"처럼 같은 단위가 두 번 나오면 표기 오류다 (평가 때 투자 AI가 실제로 쓴 실수)
 REPEATED_UNIT = re.compile(r"(조|억)\s*\d[\d,]*\s*\1")
 AMOUNT_WARN_RATIO = 2      # 원문 금액과 2배 넘게 다르면 주의 (반올림·"약"은 통과)
@@ -604,16 +606,23 @@ def amount_check(target: str, claim: dict, known_sources: dict) -> dict | None:
                 "detail": f"금액 단위 표기 오류: '{repeated.group()}'"}
     # 원문 표의 금액은 "원"이 칸 제목에만 있어 숫자만 쓰여 있다. 쉼표 숫자도 원문 값으로 본다
     # (2026-10-14: AI가 공시대로 쓴 "100,000,089,900원"을 560,853배 다르다고 반려, 셀트리온 판단 9번이 결론 없이 끝남)
-    source_values = [v for sid in claim["source_ids"] if sid in known_sources
-                     for content in [known_sources[sid].get("content") or ""]
-                     for v in amounts(content) + [float(n.replace(",", "")) for n in COMMA_NUMBER.findall(content)]]
+    # 표 머리말 "(단위 : 억원)"이 있으면 표의 쉼표 숫자에 그 단위를 곱한 값도 원문 값으로 본다
+    # (2026-12-08~10 LIG디펜스·HD현대일렉트릭: 원문 "(단위 : 억원) 245,582"를 "24조 5,582억원"이라고 맞게 써도 1억 배 다르다고 반려)
+    source_values, unit_known = [], False
+    for sid in claim["source_ids"]:
+        content = (known_sources.get(sid) or {}).get("content") or ""
+        numbers = [float(n.replace(",", "")) for n in COMMA_NUMBER.findall(content)]
+        scales = {UNIT_SCALE[u.replace(" ", "")] for u in UNIT_HEADER.findall(content)}
+        unit_known = unit_known or bool(scales)
+        source_values += amounts(content) + numbers + [n * k for n in numbers for k in scales]
     if not source_values:
         return None
     worst = max((min(max(v / s, s / v) for s in source_values) for v in amounts(claim["text"])), default=1)
     if worst <= AMOUNT_WARN_RATIO:
         return None
-    return {"target": f"{target}:amount", "result": "fail" if worst > AMOUNT_FAIL_RATIO else "warn",
-            "detail": f"근거의 금액이 인용한 원문 금액과 {worst:,.0f}배 다름" + (" (단위 오류로 보임)" if worst > AMOUNT_FAIL_RATIO else ""),
+    fail_ratio = 50 if unit_known else AMOUNT_FAIL_RATIO  # 단위를 알면 100배(억↔백만원) 착오도 막는다
+    return {"target": f"{target}:amount", "result": "fail" if worst > fail_ratio else "warn",
+            "detail": f"근거의 금액이 인용한 원문 금액과 {worst:,.0f}배 다름" + (" (단위 오류로 보임)" if worst > fail_ratio else ""),
             "source_ids": claim["source_ids"]}
 
 
