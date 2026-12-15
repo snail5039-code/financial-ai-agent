@@ -93,6 +93,11 @@ void main() {
     expect([newBuyBlock(true, afternoon, 0.5, 0.5), newBuyBlock(true, nine, -2.0, -2.0), newBuyBlock(false, nine, -1.5, null),
         newBuyBlock(false, nine, -0.5, -0.5), newBuyBlock(false, ten, -1.5, -2.0), newBuyBlock(false, afternoon, null, null)],
         ['bear', 'bear', 'early', null, null, null]);
+    // 2026-12-15 판 종목은 7일 안에 다시 사지 않는다
+    final soldAt = {'005930': DateTime.utc(2026, 12, 11, 1).toIso8601String(), '000660': 'x'};
+    final mon = DateTime.utc(2026, 12, 14, 1), later = DateTime.utc(2026, 12, 18, 2);
+    expect([rebuyBlocked(soldAt, '005930', mon), rebuyBlocked(soldAt, '005930', later), rebuyBlocked(soldAt, '000660', mon),
+        rebuyBlocked(soldAt, '035720', mon)], [true, false, false, false]);
     // 모의투자 얕은 하락장 B 규칙 (2026-11-10): 막지 않되 10시 전 급락은 그대로 막고, 비중 상한 50%·종목당 총자산 15%의 1/3
     expect([newBuyBlock(true, afternoon, 0.5, 0.5, bearLimit: true), newBuyBlock(true, nine, -2.0, -2.0, bearLimit: true)], [null, 'early']);
     expect(buyRoom(budget: 5000000, spentToday: 0, spentOnStock: 0, equity: 10000000, invested: 1500000, maxExposurePct: autoBearExposurePct, bear: true), 500000); // 총자산 5%
@@ -106,11 +111,11 @@ void main() {
     // 깊이: 20일 평균 아래 5% 이내만 얕은 하락장 (딱 5%·평균 위·값 없음은 아니다)
     expect([shallowBear(-0.03), shallowBear(-0.049), shallowBear(-0.05), shallowBear(-0.08), shallowBear(0.01), shallowBear(null)],
         [true, true, false, false, false, false]);
-    // 11/19: 모의투자는 깊은 하락장(−6.8%)도 B 규칙 한도로 산다. 실전·평균 위·지수 모름은 아니다
+    // 12/15: 하락장 매수 허용을 껐다 — 모의·실전 모두 얕든 깊든 하락장엔 새로 안 산다
     expect([bearLimited(-0.03, real: false), bearLimited(-0.068, real: false), bearLimited(-0.068, real: true),
-        bearLimited(0.01, real: false), bearLimited(null, real: false)], [true, true, false, false, false]);
-    expect(newBuyBlock(true, afternoon, 2.0, 2.0, bearLimit: bearLimited(-0.068, real: false)), null);
-    expect(newBuyBlock(true, afternoon, 2.0, 2.0, bearLimit: bearLimited(-0.068, real: true)), 'bear');
+        bearLimited(0.01, real: false), bearLimited(null, real: false)], [false, false, false, false, false]);
+    expect(newBuyBlock(true, afternoon, 2.0, 2.0, bearLimit: bearLimited(-0.068, real: false)), 'bear');
+    expect(newBuyBlock(true, afternoon, 2.0, 2.0, bearLimit: bearLimited(-0.03, real: false)), 'bear');
     final data = {
       'days': [{'date': '2026-10-16', 'total_krw': 9428986}, {'date': '2026-10-19', 'total_krw': 9416713}],
       'intraday': {'date': '2026-10-19', 'points': [{'time': '09:54', 'total_krw': 9322536}]},

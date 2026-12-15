@@ -1038,6 +1038,12 @@ def test_blocked_buy_reason_is_saved_once_and_shown_in_history(client, custom_us
     assert client.post("/api/auto/blocked", headers=headers, json={**body, "reason": "rise"}).status_code == 422
     assert client.post("/api/auto/blocked", headers=headers, json={**body, "proposal_ids": []}).status_code == 422
     assert {h["proposal_id"]: h["blocked_reason"] for h in client.get("/api/history", headers=headers).json()} == {first: "bear", second: "bear"}
+    with psycopg.connect(migrated) as conn:  # 판 종목 7일 되사기 금지 이유 (2026-12-15)
+        third = str(conn.execute("INSERT INTO proposals (user_id, thread_id, stock_code, action) VALUES (%s, %s, %s, 'buy') RETURNING id",
+                                 (custom_user["id"], thread, CODE)).fetchone()[0])
+        conn.commit()
+    assert client.post("/api/auto/blocked", headers=headers, json={"proposal_ids": [third], "reason": "rebuy"}).status_code == 204
+    assert {h["proposal_id"]: h["blocked_reason"] for h in client.get("/api/history", headers=headers).json()}[third] == "rebuy"
 
     # 주문까지 간 제안은 막힘이 아니다
     place_filled_order(client, custom_user)

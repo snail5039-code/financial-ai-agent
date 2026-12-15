@@ -95,6 +95,7 @@ def test_sell_books_profit_after_costs() -> None:
     sim._sell(book, DAYS[1], "A", 6, 900.0)
     assert "A" not in book.pos
     assert book.trades[-1][5] < 0  # 손실 매도
+    assert book.last_sold["A"] == DAYS[1]  # 되사기 금지(rebuy_days)가 보는 마지막으로 판 날
 
 
 def test_fin_bad(monkeypatch):

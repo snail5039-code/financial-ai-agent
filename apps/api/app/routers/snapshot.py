@@ -55,9 +55,9 @@ def post_deferral(body: Deferral, conn: Conn, user_id: UserId) -> None:
 
 
 class Blocked(BaseModel):
-    """폰의 매매 규칙이 새 매수를 막은 제안 (auto_trader.dart). bear 하락장, early 10시 전 급락, exposure 비중 한도, small 살 몫이 1주보다 적음"""
+    """폰의 매매 규칙이 새 매수를 막은 제안 (auto_trader.dart). bear 하락장, early 10시 전 급락, exposure 비중 한도, small 살 몫이 1주보다 적음, rebuy 판 지 7일이 안 된 종목"""
     proposal_ids: list[UUID] = Field(min_length=1, max_length=50)
-    reason: Literal["bear", "early", "exposure", "small"]
+    reason: Literal["bear", "early", "exposure", "small", "rebuy"]
 
 
 @router.post("/auto/blocked", status_code=204)

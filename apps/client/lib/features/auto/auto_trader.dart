@@ -138,6 +138,15 @@ bool closeEquityTime(DateTime now) {
 const autoEarlyBuyEndMin = 10 * 60; // 이 시각 전까지
 const autoEarlyDownPct = -1.0; // 코스피나 코스닥이 이만큼 넘게 빠져 있으면
 
+// 판 종목은 이 기간 다시 사지 않는다 (2026-12-15: 82번 매매 중 7일 안에 되산 31번, 20번이 판 값보다 비싸게 샀고 평균 +2.3%. 사용자 결정)
+const autoRebuyBlockDays = 7;
+
+/// 이 종목을 판 지 autoRebuyBlockDays일이 안 지났다. soldAt은 종목코드 → 판 시각(ISO). 모르면 막지 않음
+bool rebuyBlocked(Map<String, dynamic> soldAt, String code, DateTime now) {
+  final at = DateTime.tryParse(soldAt[code] as String? ?? '');
+  return at != null && now.difference(at) < const Duration(days: autoRebuyBlockDays);
+}
+
 /// 10시 전이고 코스피·코스닥 중 하나라도 autoEarlyDownPct보다 더 빠졌다. 지수를 못 받으면 평소대로 (막지 않음)
 bool earlyDownDay(DateTime now, double? kospiPct, double? kosdaqPct) {
   final k = toKst(now);
@@ -312,9 +321,13 @@ bool shallowBear(double? depth) => depth != null && depth < 0 && depth > -autoBe
 /// 깊은 하락장에서도 B 규칙 한도로 산다 (2026-11-19 사용자 결정, 모의투자만: 11/18 코스피 +1.99% 반등일에 −6.8%라 하루 종일 못 샀다)
 const autoBearDeepBuy = true;
 
+/// 하락장 매수 허용 스위치 (2026-12-15 사용자 결정으로 끔: 과거 시험에서 하락장엔 안 사는 쪽만 소음 밖으로 나았고(1년 +39.4% vs −2.2%),
+/// 실제 하락장 매수 5일 뒤 시장 대비 −4.7%p. 다시 켜려면 true)
+const autoBearBuyAllowed = false;
+
 /// 하락장인데 막지 않고 B 규칙 한도(비중·종목당 상한)로 살지. 실전·지수 모름은 그대로 막는다
 bool bearLimited(double? depth, {required bool real}) =>
-    !real && depth != null && depth < 0 && (autoBearDeepBuy || shallowBear(depth));
+    autoBearBuyAllowed && !real && depth != null && depth < 0 && (autoBearDeepBuy || shallowBear(depth));
 
 /// 강제 손절 (2026-10-15 사용자 결정): 매입가 대비 −autoHardStopPct%면 AI에게 팔지 묻지 않고 절반, −autoHardStopAllPct%면 남은 것 전부.
 /// 10/15 NH투자증권 −9.16%에서 AI가 매번 "공포 매도 피하기"로 보유해 −7% 손절선이 걸리지 않았다. 주문은 그래도 검증 AI를 거친다
@@ -515,7 +528,11 @@ class AutoTrader extends ChangeNotifier {
         .where((p) => const {'approve', 'conditional'}.contains(p['verdict'])).toList();
     // 사람 확인이 필요한 매수(급등 직후 등)는 그날 다시 묻지 않는다. 2026-10-21 엘앤씨바이오: 10분 만료 처리안이 두 번 쌓였다
     final needsPerson = (jsonDecode(await _box.read('auto_needs_person:$_today') ?? '[]') as List).cast<String>();
-    bool skip(Map<String, dynamic> p) => settled(p['stock_code'] as String) || needsPerson.contains(p['stock_code']);
+    final soldAt = await _soldAt();
+    bool rebuy(Map<String, dynamic> p) => rebuyBlocked(soldAt, p['stock_code'] as String, _now());
+    bool skip(Map<String, dynamic> p) => settled(p['stock_code'] as String) || needsPerson.contains(p['stock_code']) || rebuy(p);
+    final rebuyPicks = picks.where((p) => rebuy(p)).toList();
+    if (rebuyPicks.isNotEmpty) await _reportBlocked(rebuyPicks, 'rebuy'); // 판 종목은 7일 안 되사지 않는다. 제안서에 이유를 남긴다
     if (picks.every(skip)) return;
     // 오늘 쓴 금액 (예전 기록에 없으면 산 수량 × 브리핑 종가로 처음 한 번 계산)
     var spent = int.tryParse(await _box.read('auto_spent:$_today') ?? '') ??
@@ -849,6 +866,8 @@ class AutoTrader extends ChangeNotifier {
         await _box.write('auto_cancelled:$_today', jsonEncode(cancelled.toList()));
         final sold = (await _soldToday())..remove(code);
         await _box.write('auto_sold:$_today', jsonEncode(sold.toList()));
+        final soldAt = await _soldAt()..remove(code); // 체결 안 돼 취소한 매도는 판 것이 아니다
+        await _box.write('auto_sold_at', jsonEncode(soldAt));
         await _addPosition(code, name, (held['qty'] as int) - ((positions[code] as Map?)?['qty'] as int? ?? 0));
         final reviews = (jsonDecode(await _box.read('auto_reviews:$_today') ?? '{}') as Map).cast<String, dynamic>();
         final seen = ((reviews[code] as Map?) ?? {}).cast<String, dynamic>();
@@ -871,7 +890,12 @@ class AutoTrader extends ChangeNotifier {
     final sold = await _soldToday();
     sold.add(code);
     await _box.write('auto_sold:$_today', jsonEncode(sold.toList()));
+    final soldAt = await _soldAt();
+    soldAt[code] = _now().toIso8601String();
+    await _box.write('auto_sold_at', jsonEncode(soldAt)); // 날짜가 바뀌어도 남는다 (되사기 금지용)
   }
+
+  Future<Map<String, dynamic>> _soldAt() async => (jsonDecode(await _box.read('auto_sold_at') ?? '{}') as Map).cast<String, dynamic>();
 
   Map<String, String>? _markets; // 종목코드 → KOSPI/KOSDAQ (서버 분석 대상 목록, 하루 한 번)
 

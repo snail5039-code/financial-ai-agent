@@ -100,13 +100,13 @@ def vol_ranks(h: History, t: date) -> dict[str, float]:
     return _RANKS[t]
 
 
-def candidates(h: History, t: date, held: set[str], count: int = PICKS, cap: float | None = None) -> list[str]:
+def candidates(h: History, t: date, held: set[str], count: int = PICKS, cap: float | None = None, hot: float = HOT_5D) -> list[str]:
     """t일 장 마감까지의 종가로 다음 날 아침 후보 (상승 추세 먼저, 20일 등락률 강한 순). 5일 +10% 급등은 뺀다.
     cap: 60일 변동성 순위가 이보다 높으면 뺀다 (앱은 0.8, suitability.MAX_VOLATILITY_RANK_FOR_BUY). 빼고 나서 count개를 채운다"""
     scored, ranks = [], vol_ranks(h, t) if cap else {}
     for code in universe_on(h, t):
         c = closes_until(h, code, t)
-        if code in held or not (tr := trend(c)) or len(c) < 6 or c[-1] / c[-6] - 1 > HOT_5D:
+        if code in held or not (tr := trend(c)) or len(c) < 6 or c[-1] / c[-6] - 1 > hot:
             continue
         if cap and ranks.get(code, 0) > cap:
             continue
@@ -165,6 +165,10 @@ class Strategy:
     seed: int = 0
     vol_cap: float | None = None  # 60일 변동성 순위 상한 (앱 0.8). None이면 상한 없음 (지금까지 시뮬)
     bear_cap: float | None = None  # 하락장일 때 주식 비중 상한 (예: 0.3). None이면 평소 70%
+    stop_level: float = STOP  # 손절선 (0.95 = −5%). stop=True일 때만
+    rebuy_days: int = 0  # 판 종목은 이 일수 안에 다시 안 삼 (0이면 제한 없음)
+    after_ten: bool = False  # 10시 전엔 안 삼 (intraday 매수만)
+    hot_5d: float = HOT_5D  # 5일 등락이 이보다 크게 오른 종목은 후보에서 뺌 (0.03 = 추격 매수 제외)
     fin_filter: str = ""  # 재무 악화 종목은 안 삼 — deficit: 영업적자 / half: 영업적자이거나 전년 같은 기간 영업이익이 반 이하
 
 
@@ -175,6 +179,7 @@ class Book:
     trades: list = field(default_factory=list)  # (날, 종목, 매수/매도, 수량, 가격, 손익)
     days: list = field(default_factory=list)  # (날, 총자산, 주식 비중)
     no_minute: int = 0
+    last_sold: dict = field(default_factory=dict)  # 종목 → 마지막으로 판 날 (되사기 금지용)
 
 
 def run(h: History, s: Strategy, days: list[date]) -> Book:
@@ -190,14 +195,14 @@ def run(h: History, s: Strategy, days: list[date]) -> Book:
             b = bars.get(code)
             if not b:
                 continue
-            for level, part in (([(STOP, "all")] if s.stop else []) + [(HARD, "half"), (HARD_ALL, "all")]):  # 높은 선부터
+            for level, part in (([(s.stop_level, "all")] if s.stop else []) + [(HARD, "half"), (HARD_ALL, "all")]):  # 높은 선부터
                 if code not in book.pos:
                     break
                 if b["l"] > p["avg"] * level or (part == "half" and p["half_done"]):
                     continue
                 price = min(b["o"], p["avg"] * level)  # 시가가 선 아래로 갭하면 시가에
                 qty = p["qty"] if part == "all" or p["qty"] < 2 else p["qty"] // 2
-                _sell(book, d, code, qty, price, f"손절선 −7%" if level == STOP else "강제 −10% 절반" if part == "half" else "강제 −15% 전부")
+                _sell(book, d, code, qty, price, f"손절선 −{round((1 - s.stop_level) * 100)}%" if s.stop and level == s.stop_level else "강제 −10% 절반" if part == "half" else "강제 −15% 전부")
                 if code in book.pos and part == "half":
                     p["half_done"] = True
             if code in book.pos:
@@ -212,7 +217,8 @@ def run(h: History, s: Strategy, days: list[date]) -> Book:
         else:
             ix_prev = ix[-1] if ix else None
             ix_min = minute_bars(INDEX, d) or []
-            picks = [c for c in candidates(h, prev, set(), PICK_BUFFER, s.vol_cap) if c not in book.pos and not fin_bad(c, d, s.fin_filter)][:PICKS]
+            picks = [c for c in candidates(h, prev, set(), PICK_BUFFER, s.vol_cap, s.hot_5d) if c not in book.pos and not fin_bad(c, d, s.fin_filter)
+                     and not (s.rebuy_days and c in book.last_sold and (d - book.last_sold[c]).days < s.rebuy_days)][:PICKS]
             for code in picks:
                 if s.skip and rng.random() < s.skip:
                     continue
@@ -245,6 +251,8 @@ def _try_buy(book: Book, h: History, s: Strategy, d: date, code: str, prev: date
             seen = [b for b in mins if b["t"] <= t]
             if not seen:
                 continue
+            if s.after_ten and t < "100000":
+                continue
             if s.early_down and t < "100000" and ix_prev:
                 ix_now = [b for b in ix_min if b["t"] <= t]
                 if ix_now and ix_now[-1]["c"] / ix_prev - 1 <= -0.01:
@@ -271,6 +279,7 @@ def _sell(book: Book, d: date, code: str, qty: int, price: float, why: str = "")
     book.cash += got
     book.trades.append((d, code, "sell", qty, price, got - qty * p["avg"] * (1 + BUY_FEE), why))
     p["qty"] -= qty
+    book.last_sold[code] = d
     if p["qty"] <= 0:
         del book.pos[code]
 
@@ -320,6 +329,37 @@ STRATEGIES = [
     Strategy("[합침] 종가 매수 + 하락장엔 안 삼", entry="close", bear_buy="none"),
     Strategy("[합침] 종가 매수 + 하락장엔 안 삼 + 손절선 −7% 없음", entry="close", bear_buy="none", stop=False),
 ]
+
+
+# 2026-12-15 실제 매매 82번 집계 뒤 규칙 후보 (기준 = 지금 앱 규칙). 이익 확정(AI)은 이 시험에 없어 못 본다
+VARIANTS = [
+    Strategy("기준: 지금 앱 규칙 (손절 −7%)"),
+    Strategy("직전 5일 +5% 넘게 오른 종목 안 삼", hot_5d=0.05),
+    Strategy("직전 5일 +3% 넘게 오른 종목 안 삼", hot_5d=0.03),
+    Strategy("하락장(코스피 20일 평균 아래)엔 새로 안 삼", bear_buy="none"),
+    Strategy("[합침] 하락장엔 안 삼 + 직전 5일 +3% 초과 안 삼", bear_buy="none", hot_5d=0.03),
+]
+
+
+def variants_report(runs: int = 20, skip: float = 0.1) -> str:
+    """VARIANTS를 같은 기간으로 돌려 기준과 비교하고, 기준에 무작위 매수 건너뛰기를 걸어 흔들림 폭을 함께 적는다.
+    기준과의 차이가 이 폭보다 작으면 믿지 않는다"""
+    with connect(config.DATABASE_URL, row_factory=dict_row) as conn:
+        full = load_history(conn)
+    days = trading_days(full)
+    test_start = next(d for d in days if d > TRAIN_END)
+    periods = [("1년 전체", days[1], days[-1]), ("앞 8개월", days[1], TRAIN_END), ("뒤 4개월", test_start, days[-1])]
+    rows = ["| 변형 | 기간 | 수익률 | 최대 낙폭 | 매수 | 매도 (이익 비율) |", "|---|---|---|---|---|---|"]
+    for s in VARIANTS:
+        book = run(full, s, days)
+        for label, a, b in periods:
+            r = summary(book, days, a, b)
+            if r:
+                rows.append(f"| {s.name} | {label} | {r['total']:+.1%} | {r['mdd']:.1%} | {r['buys']} | {r['sells']} ({r['sell_win']:.0%}) |")
+    base = VARIANTS[0]
+    tot = [summary(run(full, replace(base, skip=skip, seed=n), days), days, days[1], days[-1])["total"] for n in range(1, runs + 1)]
+    rows += ["", f"흔들림: 기준에서 매수 {skip:.0%}를 무작위로 빼고 {runs}번 돌린 1년 수익률 최저 {min(tot):+.1%} · 중앙값 {statistics.median(tot):+.1%} · 최고 {max(tot):+.1%}"]
+    return "\n".join(rows)
 
 
 def trading_days(h: History) -> list[date]:
@@ -442,10 +482,12 @@ def gap_report() -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="1년 규칙 백테스트")
-    parser.add_argument("command", choices=["need", "run", "why", "gap", "noise"])
+    parser.add_argument("command", choices=["need", "run", "why", "gap", "noise", "variants"])
     args = parser.parse_args()
     if args.command == "need":
         need()
+    elif args.command == "variants":
+        print(variants_report())
     elif args.command == "noise":
         print(noise_report())
     elif args.command == "gap":

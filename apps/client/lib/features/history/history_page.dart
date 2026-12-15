@@ -9,7 +9,7 @@ import '../approvals/approval_detail_page.dart';
 
 const approvalLabels = {'pending': '승인 대기', 'approved': '승인 · 실행 전', 'rejected': '거절', 'expired': '만료'};
 
-const blockedLabels = {'bear': '하락장', 'early': '아침 급락', 'exposure': '비중 한도', 'small': '살 몫 부족'};
+const blockedLabels = {'bear': '하락장', 'early': '아침 급락', 'exposure': '비중 한도', 'small': '살 몫 부족', 'rebuy': '되사기 금지'};
 
 /// 한 건의 최종 결과: 주문 결과 > 승인 상태 > 규칙에 막힘 > 정책 차단 > 분석만
 String finalResult(Map<String, dynamic> item) {
