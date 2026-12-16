@@ -147,6 +147,17 @@ bool rebuyBlocked(Map<String, dynamic> soldAt, String code, DateTime now) {
   return at != null && now.difference(at) < const Duration(days: autoRebuyBlockDays);
 }
 
+/// 서버가 아는 최근 7일 매도(앱 설치 전·다른 기기 포함, [{stock_code, sold_at}])를 앱 기록에 합친다. 같은 종목은 더 늦은 시각 (2026-12-16)
+Map<String, dynamic> mergeSoldAt(Map<String, dynamic> local, List rows) {
+  final merged = {...local};
+  for (final r in rows.cast<Map>()) {
+    final code = r['stock_code'] as String?, at = DateTime.tryParse(r['sold_at'] as String? ?? '');
+    final mine = DateTime.tryParse(merged[code] as String? ?? '');
+    if (code != null && at != null && (mine == null || at.isAfter(mine))) merged[code] = r['sold_at'];
+  }
+  return merged;
+}
+
 /// 10시 전이고 코스피·코스닥 중 하나라도 autoEarlyDownPct보다 더 빠졌다. 지수를 못 받으면 평소대로 (막지 않음)
 bool earlyDownDay(DateTime now, double? kospiPct, double? kosdaqPct) {
   final k = toKst(now);
@@ -528,7 +539,10 @@ class AutoTrader extends ChangeNotifier {
         .where((p) => const {'approve', 'conditional'}.contains(p['verdict'])).toList();
     // 사람 확인이 필요한 매수(급등 직후 등)는 그날 다시 묻지 않는다. 2026-10-21 엘앤씨바이오: 10분 만료 처리안이 두 번 쌓였다
     final needsPerson = (jsonDecode(await _box.read('auto_needs_person:$_today') ?? '[]') as List).cast<String>();
-    final soldAt = await _soldAt();
+    var soldAt = await _soldAt();
+    try {
+      soldAt = mergeSoldAt(soldAt, await api.get('/api/orders/recent-sells') as List);
+    } catch (_) {} // 서버 기록을 못 받으면 앱에 적은 매도만으로 막는다
     bool rebuy(Map<String, dynamic> p) => rebuyBlocked(soldAt, p['stock_code'] as String, _now());
     bool skip(Map<String, dynamic> p) => settled(p['stock_code'] as String) || needsPerson.contains(p['stock_code']) || rebuy(p);
     final rebuyPicks = picks.where((p) => rebuy(p)).toList();

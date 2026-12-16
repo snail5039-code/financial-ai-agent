@@ -525,6 +525,22 @@ def test_unfilled_auto_sells_from_earlier_days(client, custom_user, ai, migrated
     assert client.get("/api/orders/unfilled-sells", headers=headers).json() == []  # 최근 3일만
 
 
+def test_recent_sells_for_rebuy_ban(client, custom_user, ai, migrated) -> None:
+    """2026-12-16: 앱 설치 전에 판 종목도 7일 되사기 금지에 들어가게, 최근 7일 체결된 매도를 알려 준다"""
+    headers = custom_user["headers"]
+    key = place_accepted_order(client, custom_user)
+    get = lambda: client.get("/api/orders/recent-sells", headers=headers).json()
+    assert get() == []                                             # 매수는 아니다
+    db(migrated, "UPDATE orders SET side = 'sell' WHERE idempotency_key = %s RETURNING id", key)
+    assert get() == []                                             # 체결 0주는 판 것이 아니다
+    db(migrated, "UPDATE orders SET filled_qty = 1, filled_price = 1, created_at = now() - interval '6 days'"
+       " WHERE idempotency_key = %s RETURNING id", key)
+    [row] = get()
+    assert row["stock_code"] == CODE and row["sold_at"]
+    db(migrated, "UPDATE orders SET created_at = now() - interval '8 days' WHERE idempotency_key = %s RETURNING id", key)
+    assert get() == []                                             # 7일이 지났다
+
+
 def test_snap_tick_fixes_off_tick_price() -> None:
     """2026-12-10 HD현대 매수 지정가 159,450원이 호가단위 오류로 실패. 살 때 올림, 팔 때 내림, 맞는 가격은 그대로"""
     from app.agents.order import snap_tick

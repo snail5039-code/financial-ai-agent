@@ -90,6 +90,22 @@ def unfilled_sells(conn: Conn, user_id: UserId) -> list[dict]:
     ).fetchall()
 
 
+@router.get("/recent-sells")
+def recent_sells(conn: Conn, user_id: UserId) -> list[dict]:
+    """최근 7일 안에 1주라도 체결된 매도, 종목별 마지막 주문 시각 (2026-12-16 사용자 결정).
+    앱의 7일 되사기 금지는 앱에 적은 매도만 알아서, 앱을 새로 설치하기 전에 판 종목(12/14 안랩 등)을 몰랐다"""
+    return conn.execute(
+        """
+        SELECT p.stock_code, max(o.created_at) AS sold_at
+        FROM orders o JOIN approvals a ON a.id = o.approval_id JOIN proposals p ON p.id = a.proposal_id
+        WHERE p.user_id = %s AND o.side = 'sell' AND o.kind = 'new' AND o.filled_qty > 0
+          AND o.created_at >= now() - interval '7 days'
+        GROUP BY p.stock_code ORDER BY p.stock_code
+        """,
+        (user_id,),
+    ).fetchall()
+
+
 @router.post("/fills")
 def post_fills(body: Fills, conn: Conn, user_id: UserId) -> dict:
     """체결 수량은 줄어들 수 없고 주문 수량을 넘을 수 없다. 이 사용자의 아직 열린 주문만 바꾼다."""

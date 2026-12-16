@@ -98,6 +98,15 @@ void main() {
     final mon = DateTime.utc(2026, 12, 14, 1), later = DateTime.utc(2026, 12, 18, 2);
     expect([rebuyBlocked(soldAt, '005930', mon), rebuyBlocked(soldAt, '005930', later), rebuyBlocked(soldAt, '000660', mon),
         rebuyBlocked(soldAt, '035720', mon)], [true, false, false, false]);
+    // 12/16: 앱 설치 전에 판 종목은 서버 기록으로 채운다. 같은 종목은 더 늦은 시각, 이상한 줄은 무시
+    final merged = mergeSoldAt(soldAt, [
+      {'stock_code': '053800', 'sold_at': '2026-12-14T10:33:00+09:00'},
+      {'stock_code': '005930', 'sold_at': '2026-12-01T00:00:00Z'},
+      {'stock_code': '000660', 'sold_at': 'nope'}, {'sold_at': '2026-12-14T00:00:00Z'},
+    ]);
+    expect([merged['053800'], merged['005930'], merged['000660']], ['2026-12-14T10:33:00+09:00', soldAt['005930'], 'x']);
+    expect(rebuyBlocked(merged, '053800', DateTime.utc(2026, 12, 16, 1)), true);
+    expect(rebuyBlocked(merged, '053800', DateTime.utc(2026, 12, 21, 2)), false); // 12/14 10:33 KST + 7일 지남
     // 모의투자 얕은 하락장 B 규칙 (2026-11-10): 막지 않되 10시 전 급락은 그대로 막고, 비중 상한 50%·종목당 총자산 15%의 1/3
     expect([newBuyBlock(true, afternoon, 0.5, 0.5, bearLimit: true), newBuyBlock(true, nine, -2.0, -2.0, bearLimit: true)], [null, 'early']);
     expect(buyRoom(budget: 5000000, spentToday: 0, spentOnStock: 0, equity: 10000000, invested: 1500000, maxExposurePct: autoBearExposurePct, bear: true), 500000); // 총자산 5%
